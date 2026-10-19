@@ -1,0 +1,66 @@
+codebase-memory-mcp install 0.12.1-fork.1
+
+Skipping binary placement (--skip-binary); configuring agents only.
+
+Found 19 existing index(es). Keeping them. After install, re-index to pick up this version's improvements:
+  /home/imi/.cache/codebase-memory-mcp/home-imi-Projects-finance-sync-mcp.db
+  /home/imi/.cache/codebase-memory-mcp/home-imi-Projects-hcom.db
+  /home/imi/.cache/codebase-memory-mcp/home-imi-Projects-data-processing.db
+  /home/imi/.cache/codebase-memory-mcp/mnt-d-Projects-image-downloaders-imgbrd-grabber.db
+  /home/imi/.cache/codebase-memory-mcp/mnt-d-ComfyUI-current.db
+  /home/imi/.cache/codebase-memory-mcp/activity.db
+  /home/imi/.cache/codebase-memory-mcp/home-imi-Projects-pytortch-backend-experiments.db
+  /home/imi/.cache/codebase-memory-mcp/home-imi-Projects-codebase-memory-mcp.db
+  /home/imi/.cache/codebase-memory-mcp/mnt-d-Projects-image-downloaders-gallery-dl.db
+  /home/imi/.cache/codebase-memory-mcp/home-imi-Projects-hermes-gate.db
+  /home/imi/.cache/codebase-memory-mcp/home-imi-.config-hcom-model-router-real-task-test-workspace.db
+  /home/imi/.cache/codebase-memory-mcp/home-imi-.codex-memories.db
+  /home/imi/.cache/codebase-memory-mcp/home-imi-Projects-hermes-agora.db
+  /home/imi/.cache/codebase-memory-mcp/mnt-d-Projects-tag-workspace.db
+  /home/imi/.cache/codebase-memory-mcp/home-imi-.config-hcom-model-router-scratch.db
+  /home/imi/.cache/codebase-memory-mcp/home-imi-Projects-sd-scripts.db
+  /home/imi/.cache/codebase-memory-mcp/home-imi-Projects-hermes-llm-usage.db
+  /home/imi/.cache/codebase-memory-mcp/home-imi-Projects-codex-setup.db
+  /home/imi/.cache/codebase-memory-mcp/home-imi-Projects-review-mcp.db
+
+No CBM session needs to stop for install: the published binary and indexes are unchanged.
+error: agent_config agent=Gemini CLI op=instructions_install path=/home/imi/.gemini/GEMINI.md (target: regular file, 2862 bytes)
+error: agent_config agent=Antigravity op=instructions_install path=/home/imi/.gemini/GEMINI.md (target: regular file, 2862 bytes)
+error: agent_config agent=Hermes op=mcp_install path=/home/imi/.hermes/config.yaml (target: regular file, 20405 bytes)
+error: one or more agent configurations failed; the published/current executable was kept, and PATH/index cleanup was not attempted
+error: activation stopped after one or more agent configuration or cleanup operations failed; the published/current executable was kept, and configuration changes that completed may remain. Please restart your coding-agent sessions after resolving the errors above.
+Detected agents: Claude-Code Codex Gemini-CLI Antigravity Hermes
+
+Claude Code:
+  skills: 1 installed
+  agent: /home/imi/.claude/agents/codebase-memory-scout.md
+  agent: /home/imi/.claude/agents/codebase-memory.md
+  agent: /home/imi/.claude/agents/codebase-memory-auditor.md
+  mcp: /home/imi/.claude.json
+  hooks: PreToolUse Grep/Glob/Bash search augmentation + PostToolUse Read coverage (non-blocking)
+  hooks: SessionStart (MCP usage reminder on startup/resume/clear/compact)
+  hooks: SubagentStart (MCP usage reminder for subagents)
+Codex CLI:
+  mcp: /home/imi/.codex/config.toml
+  instructions: /home/imi/.codex/AGENTS.md (managed activation pointer)
+  skill: /home/imi/.codex/skills/codebase-memory/SKILL.md (1 installed)
+  agent: /home/imi/.codex/agents/codebase-memory-scout.toml
+  agent: /home/imi/.codex/agents/codebase-memory.toml
+  agent: /home/imi/.codex/agents/codebase-memory-auditor.toml
+  hooks: SessionStart + SubagentStart (dynamic graph context)
+  note: non-managed hooks require /hooks trust; definition changes require re-trust
+Gemini CLI:
+  mcp: /home/imi/.gemini/settings.json
+  instructions: /home/imi/.gemini/GEMINI.md
+  agent: /home/imi/.gemini/agents/codebase-memory-scout.md
+  agent: /home/imi/.gemini/agents/codebase-memory.md
+  agent: /home/imi/.gemini/agents/codebase-memory-auditor.md
+  hooks: BeforeTool + AfterTool read_file + SessionStart
+  subagents: Scout + Verify + Auditor
+Antigravity:
+  mcp: /home/imi/.gemini/config/mcp_config.json
+  instructions: /home/imi/.gemini/GEMINI.md
+Hermes:
+  mcp: /home/imi/.hermes/config.yaml
+  skill: /home/imi/.hermes/skills/codebase-memory/SKILL.md (1 installed)
+  hook: /home/imi/.hermes/config.yaml (pre_llm_call)

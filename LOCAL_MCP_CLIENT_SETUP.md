@@ -45,14 +45,37 @@ The checksum should match the value at the top of this file. At this snapshot,
 the installed executable reports `0.12.1-fork.1`; the daemon build fingerprint
 starts with `4962cf320c23`.
 
-Existing client registrations (preserved during the 2026-10-19 binary swap):
+Client registrations checked after the 2026-10-19 configuration refresh:
 
 | Client | Local fork registered? | Configuration checked |
 | --- | --- | --- |
 | Codex | Yes | `/home/imi/.codex/config.toml` |
 | Claude Code | Yes | `/home/imi/.claude.json` |
 | Antigravity / `agy` | Yes | `/home/imi/.gemini/config/mcp_config.json` |
-| Hermes | No | `/home/imi/.hermes/config.yaml` |
+| Hermes | Yes (existing `codebase-memory` alias) | `/home/imi/.hermes/config.yaml` |
+
+## Configuration refresh after the binary swap
+
+The initial binary installation used `--skip-config`. On 2026-10-19, a separate
+`install --skip-binary --force --clients=claude,codex,gemini,antigravity,hermes -y`
+refreshed client integrations, skills, tiered agent profiles, and lifecycle hooks.
+The executable and rebuilt indexes were retained; active MCP sessions stayed up.
+
+The installer returned partial failure for two local arrangements. Gemini's
+shared `GEMINI.md` has two hard links, so the managed guidance was updated in
+place to preserve that shared inode. Hermes already registers the executable as
+`codebase-memory`; that enabled alias was retained instead of adding a duplicate
+canonical registration. Its new skill and `pre_llm_call` hook installed correctly.
+All five MCP configurations parse and point at the installed executable. Claude,
+Codex, and Hermes skills match the current embedded template, including the
+project-selection guidance and expanded edge list. The existing nonempty legacy
+split-skill directories are preserved by this release's installer.
+
+This is global setup for the WSL/Linux account. Existing repository instruction
+blocks remain usable; running the installer in every repository is unnecessary.
+Restart client sessions to reload changed skills, hooks, and agent profiles.
+The original refresh output is recorded in
+[the integration refresh log](docs/upstream-audit/2026-10-19/deployment/integration-refresh.log).
 
 ## Generic JSON configuration
 
