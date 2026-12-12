@@ -745,6 +745,17 @@ static bool weak_short_name_strategy(const char *strategy) {
            strcmp(strategy, "field_type_hint") == 0 || strcmp(strategy, "fuzzy") == 0;
 }
 
+static bool in_tests_directory(const char *path) {
+    return path &&
+           (strncmp(path, "tests/", sizeof("tests/") - 1) == 0 || strstr(path, "/tests/") != NULL);
+}
+
+bool cbm_suppress_weak_test_target(CBMLanguage lang, const char *source_path,
+                                   const char *target_path, const char *strategy) {
+    return lang == CBM_LANG_PYTHON && weak_short_name_strategy(strategy) &&
+           in_tests_directory(target_path) && source_path && !in_tests_directory(source_path);
+}
+
 bool cbm_suppress_weak_member_match(bool enabled, bool is_method, const char *strategy) {
     if (!enabled || !is_method) {
         return false;

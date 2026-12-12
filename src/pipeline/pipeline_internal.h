@@ -305,6 +305,10 @@ const char *cbm_registry_resolve_python_class_body_base(const cbm_registry_t *r,
 void cbm_pxc_test_import_probe_fail_after(int successful_allocations);
 #endif
 
+/* Only weak Python guesses into an explicit tests directory are vetoed. */
+bool cbm_suppress_weak_test_target(CBMLanguage lang, const char *source_path,
+                                   const char *target_path, const char *strategy);
+
 /* ── Shared pipeline constants ─────────────────────────────────── */
 
 /* Per-file tree-sitter parse budget, in MICROSECONDS of this thread's CPU time
@@ -1907,7 +1911,8 @@ int cbm_pipeline_build_fresh_semantic_manifest(cbm_pipeline_t *p, const char *pr
  *      chain's edges for those calls and usages of locals as references, so
  *      it rebuilds once on upgrade.
  * The unresolved-call coverage threshold remains independent. */
-enum { CBM_SEMANTIC_INDEX_VERSION = 24 };
+/* Rebuild both stock v0.13 and older fork indexes for the Python test-target guard. */
+enum { CBM_SEMANTIC_INDEX_VERSION = 1000024 };
 
 typedef struct {
     cbm_gbuf_t *gbuf;

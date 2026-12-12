@@ -4301,6 +4301,8 @@ static void resolve_file_calls(resolve_ctx_t *rc, resolve_worker_state_t *ws, CB
             }
             continue;
         }
+        drop_plain_call |=
+            cbm_suppress_weak_test_target(lang, rel, target_node->file_path, res.strategy);
         site_evidence->candidate_qn = target_node->qualified_name;
         _rc_t0 = extract_now_ns();
         site_evidence->calls_emitted |=

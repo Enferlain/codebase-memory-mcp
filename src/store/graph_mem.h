@@ -74,6 +74,11 @@ cbm_graph_mem_types_t cbm_graph_mem_type_mask(const cbm_graph_mem_t *g, const ch
 bool cbm_graph_mem_bfs(const cbm_graph_mem_t *g, int64_t start, bool inbound,
                        cbm_graph_mem_types_t mask, int max_depth, cbm_graph_mem_hop_t **out,
                        int *count);
+/* Dispatch traverses selected OVERRIDE edges both ways and excludes the start
+ * even on cycles in a graph with no overrides. */
+bool cbm_graph_mem_bfs_dispatch(const cbm_graph_mem_t *g, int64_t start, bool inbound,
+                                cbm_graph_mem_types_t mask, bool dispatch,
+                                int max_depth, cbm_graph_mem_hop_t **out, int *count);
 void cbm_graph_mem_hops_free(cbm_graph_mem_hop_t *hops);
 
 /* Number of edges with a type in `mask` ending at (inbound) or leaving

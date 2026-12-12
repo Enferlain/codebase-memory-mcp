@@ -9365,6 +9365,16 @@ TEST(tool_trace_path_possible_callees_stay_apart_from_calls) {
     yyjson_doc_free(doc);
     free(inner);
 
+    char *both = ov_trace(srv, ",\"include_overrides\":true,\"topology\":true,\"format\":\"json\"");
+    ASSERT_NOT_NULL(both);
+    doc = yyjson_read(both, strlen(both), 0);
+    ASSERT_NOT_NULL(doc);
+    root = yyjson_doc_get_root(doc);
+    ASSERT_EQ(yyjson_arr_size(yyjson_obj_get(root, "possible_callees")), 2);
+    ASSERT_EQ(yyjson_arr_size(yyjson_obj_get(root, "callees_edges")), 2);
+    yyjson_doc_free(doc);
+    free(both);
+
     char *by_default = ov_trace(srv, ",\"format\":\"json\"");
     char *off = ov_trace(srv, ",\"include_overrides\":false,\"format\":\"json\"");
     ASSERT_NOT_NULL(by_default);
@@ -29005,7 +29015,126 @@ TEST(search_code_scan_in_process_limits_and_failures) {
 #undef SCAN_FS
 #undef SCAN_RS
 
+TEST(tool_trace_dispatch_topology_pages_filter_and_budget) {
+    cbm_mcp_server_t *srv = cbm_mcp_server_new(NULL);
+    ASSERT_NOT_NULL(srv);
+    cbm_store_t *st = cbm_mcp_server_store(srv);
+    cbm_mcp_server_set_project(srv, "dispatch");
+    cbm_store_upsert_project(st, "dispatch", "/tmp/dispatch");
+    const char *names[] = {"caller", "contract", "implementation", "test_impl"};
+    int64_t ids[4];
+    for (int i = 0; i < 4; i++) {
+        char qn[96];
+        snprintf(qn, sizeof(qn), "dispatch.%s", names[i]);
+        cbm_node_t node = {.project = "dispatch",
+                           .label = i ? "Method" : "Function",
+                           .name = names[i],
+                           .qualified_name = qn,
+                           .file_path = i == 3 ? "tests/test_impl.py" : "main.py",
+                           .start_line = i + 1,
+                           .end_line = i + 1};
+        ids[i] = cbm_store_upsert_node(st, &node);
+        ASSERT_GT(ids[i], 0);
+    }
+    for (int i = 0; i < 3; i++) {
+        cbm_edge_t edge = {.project = "dispatch",
+                           .source_id = ids[i == 0 ? 0 : i + 1],
+                           .target_id = ids[1],
+                           .type = i == 0 ? "CALLS" : "OVERRIDE",
+                           .properties_json = "{\"dispatch\":\"python_mro_sibling\",\"assembly\":"
+                                              "\"dispatch.Final\",\"confidence\":0.73}"};
+        ASSERT_GT(cbm_store_insert_edge(st, &edge), 0);
+    }
+    ASSERT_EQ(cbm_store_generation_advance(st), CBM_STORE_OK);
+    char *response = cbm_mcp_handle_tool(
+        srv, "trace_path",
+        "{\"project\":\"dispatch\",\"function_name\":\"caller\",\"direction\":\"outbound\","
+        "\"edge_types\":[\"CALLS\",\"OVERRIDE\"],\"depth\":2,\"limit\":1,\"topology\":true,"
+        "\"format\":\"json\"}");
+    char *text = response ? extract_text_content(response) : NULL;
+    free(response);
+    ASSERT_NOT_NULL(text);
+    yyjson_doc *doc = yyjson_read(text, strlen(text), 0);
+    yyjson_val *root = doc ? yyjson_doc_get_root(doc) : NULL;
+    ASSERT_EQ(yyjson_get_int(yyjson_obj_get(root, "callees_total")), 2);
+    ASSERT_EQ(yyjson_arr_size(yyjson_obj_get(root, "callees_edges")), 2);
+    ASSERT_NULL(strstr(text, "test_impl"));
+    ASSERT_NOT_NULL(strstr(text, "\"confidence\":0.73"));
+    ASSERT_NOT_NULL(strstr(text, "python_mro_sibling"));
+    const char *next = yyjson_get_str(yyjson_obj_get(root, "next_cursor"));
+    ASSERT_NOT_NULL(next);
+    char cursor[256];
+    snprintf(cursor, sizeof(cursor), "%s", next);
+    yyjson_doc_free(doc);
+    free(text);
+    char args[1024];
+    snprintf(args, sizeof(args),
+             "{\"project\":\"dispatch\",\"function_name\":\"caller\",\"direction\":\"outbound\","
+             "\"edge_types\":[\"CALLS\",\"OVERRIDE\"],\"depth\":2,\"limit\":1,\"topology\":true,"
+             "\"format\":\"json\",\"cursor\":\"%s\"}",
+             cursor);
+    response = cbm_mcp_handle_tool(srv, "trace_path", args);
+    text = response ? extract_text_content(response) : NULL;
+    free(response);
+    ASSERT_NOT_NULL(text);
+    doc = yyjson_read(text, strlen(text), 0);
+    root = doc ? yyjson_doc_get_root(doc) : NULL;
+    ASSERT_EQ(yyjson_arr_size(yyjson_obj_get(root, "callees_edges")), 1);
+    ASSERT_NULL(yyjson_obj_get(root, "next_cursor"));
+    yyjson_doc_free(doc);
+    free(text);
+    /* Changing the topology option cannot reuse a cursor minted with it. */
+    snprintf(args, sizeof(args),
+             "{\"project\":\"dispatch\",\"function_name\":\"caller\",\"direction\":\"outbound\","
+             "\"edge_types\":[\"CALLS\",\"OVERRIDE\"],\"depth\":2,\"limit\":1,\"topology\":false,"
+             "\"format\":\"json\",\"cursor\":\"%s\"}",
+             cursor);
+    response = cbm_mcp_handle_tool(srv, "trace_path", args);
+    ASSERT_NOT_NULL(response);
+    ASSERT_NOT_NULL(strstr(response, "\"isError\":true"));
+    free(response);
+    response = cbm_mcp_handle_tool(
+        srv, "trace_path",
+        "{\"project\":\"dispatch\",\"function_name\":\"implementation\",\"direction\":\"inbound\","
+        "\"edge_types\":[\"CALLS\",\"OVERRIDE\"],\"depth\":2,\"topology\":true}");
+    text = response ? extract_text_content(response) : NULL;
+    free(response);
+    ASSERT_NOT_NULL(text);
+    /* Following an override back to the starting implementation adds no caller. */
+    ASSERT_NOT_NULL(strstr(text, "callers_total: 2"));
+    ASSERT_NOT_NULL(strstr(text, "caller"));
+    ASSERT_NOT_NULL(strstr(text, "callers_edges"));
+    ASSERT_NULL(strstr(text, "test_impl"));
+    free(text);
+    char huge[20000];
+    memset(huge, 'x', sizeof(huge));
+    memcpy(huge, "{\"note\":\"", 9);
+    memcpy(huge + sizeof(huge) - 3, "\"}", 3);
+    cbm_edge_t large = {.project = "dispatch",
+                        .source_id = ids[2],
+                        .target_id = ids[1],
+                        .type = "OVERRIDE",
+                        .properties_json = huge};
+    ASSERT_GT(cbm_store_insert_edge(st, &large), 0);
+    response = cbm_mcp_handle_tool(
+        srv, "trace_path",
+        "{\"project\":\"dispatch\",\"function_name\":\"caller\",\"direction\":\"outbound\","
+        "\"edge_types\":[\"CALLS\",\"OVERRIDE\"],\"depth\":2,\"topology\":true,"
+        "\"format\":\"json\",\"max_output_tokens\":256}");
+    text = response ? extract_text_content(response) : NULL;
+    free(response);
+    ASSERT_NOT_NULL(text);
+    ASSERT_LTE(strlen(text), 1024);
+    ASSERT_NOT_NULL(strstr(text, "\"callees_total\":2"));
+    ASSERT_NOT_NULL(strstr(text, "\"optional_fields_omitted\":true"));
+    ASSERT_NOT_NULL(strstr(text, "\"omitted_optional_fields\":[\"topology\"]"));
+    free(text);
+    cbm_mcp_server_free(srv);
+    PASS();
+}
+
 SUITE(mcp) {
+    RUN_TEST(tool_trace_dispatch_topology_pages_filter_and_budget);
     RUN_TEST(tool_check_index_coverage_parse_gap_precedes_unresolved_calls);
     RUN_TEST(index_repository_async_and_status_refused_without_daemon_issue2144);
     RUN_TEST(index_repository_schema_documents_async_polling_issue2144);

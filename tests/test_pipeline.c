@@ -13029,6 +13029,21 @@ TEST(pipeline_tsjs_receiver_suppresses_weak_method_edge) {
     PASS();
 }
 
+static void write_python_test_targets(const char *tmp) {
+    write_temp_file(tmp, "tests/__init__.py", "");
+    write_temp_file(tmp, "tests/test_targets.py",
+                    "class OnlyTestFixture:\n"
+                    "    def weak_only_member(self): return 1\n");
+    write_temp_file(tmp, "tests/test_caller.py",
+                    "def test_caller(): return OnlyTestFixture()\n");
+    write_temp_file(tmp, "weak.py",
+                    "def unknown_constructor(): return OnlyTestFixture()\n"
+                    "def unknown_member(self): return self.untyped.weak_only_member()\n");
+    write_temp_file(tmp, "explicit.py",
+                    "from tests.test_targets import OnlyTestFixture as Imported\n"
+                    "def explicit_import(): return Imported()\n");
+}
+
 /* Python counterpart to the TS/JS receiver guard (#1276), sequential path.
  * Pins BOTH directions. NEGATIVE: an attribute call on an unknown receiver
  * (a parameter) must not bind the lone same-named project method through
@@ -13065,6 +13080,7 @@ TEST(pipeline_python_receiver_suppresses_weak_method_edge) {
                     "def bare_call():\n"
                     "    return local_helper()\n");
 
+    write_python_test_targets(tmp);
     char db_path[512];
     snprintf(db_path, sizeof(db_path), "%s/python_recv.db", tmp);
     cbm_pipeline_t *p = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
@@ -13086,6 +13102,10 @@ TEST(pipeline_python_receiver_suppresses_weak_method_edge) {
      * assertion vacuously. */
     ASSERT_GTE(cbm_store_count_edges_by_type(s, project, "CALLS"), 1);
 
+    ASSERT_FALSE(cross_file_call_exists(s, project, "unknown_constructor", "OnlyTestFixture"));
+    ASSERT_FALSE(cross_file_call_exists(s, project, "unknown_member", "weak_only_member"));
+    ASSERT_TRUE(cross_file_call_exists(s, project, "explicit_import", "OnlyTestFixture"));
+    ASSERT_TRUE(cross_file_call_exists(s, project, "test_caller", "OnlyTestFixture"));
     cbm_store_close(s);
     cbm_pipeline_free(p);
     th_rmtree(tmp);
@@ -17785,6 +17805,7 @@ TEST(pipeline_python_receiver_parallel_suppresses_weak_method_edges) {
     char *saved = old_workers ? strdup(old_workers) : NULL;
     cbm_setenv("CBM_WORKERS", "4", 1);
 
+    write_python_test_targets(tmp);
     char db_path[512];
     snprintf(db_path, sizeof(db_path), "%s/python_par.db", tmp);
     cbm_pipeline_t *p = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
@@ -17807,6 +17828,10 @@ TEST(pipeline_python_receiver_parallel_suppresses_weak_method_edges) {
     ASSERT_TRUE(cross_file_call_exists(s, project, "train", "compute"));
     ASSERT_TRUE(cross_file_call_exists(s, project, "train", "local_helper"));
 
+    ASSERT_FALSE(cross_file_call_exists(s, project, "unknown_constructor", "OnlyTestFixture"));
+    ASSERT_FALSE(cross_file_call_exists(s, project, "unknown_member", "weak_only_member"));
+    ASSERT_TRUE(cross_file_call_exists(s, project, "explicit_import", "OnlyTestFixture"));
+    ASSERT_TRUE(cross_file_call_exists(s, project, "test_caller", "OnlyTestFixture"));
     cbm_store_close(s);
     cbm_pipeline_free(p);
     if (saved) {

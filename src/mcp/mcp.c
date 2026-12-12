@@ -628,8 +628,7 @@ static const tool_def_t TOOLS[] = {
      "\"required\":[\"query\",\"project\"]}"},
 
     {"trace_path",
-     "Trace callers/callees, data flow, or cross-service paths. Defaults exclude tests and "
-     "resolver evidence. Rows keep qn/hop with explicit totals, relations, and continuations.",
+     "Trace callers/callees, data flow and services by hop. Tests and evidence default off.",
      "{\"type\":\"object\",\"properties\":{\"function_name\":{\"type\":\"string\"},\"project\":{"
      "\"type\":\"string\"},\"direction\":{\"type\":\"string\",\"enum\":[\"inbound\",\"outbound\","
      "\"both\"],\"default\":\"both\"},\"depth\":{\"type\":\"integer\",\"default\":3,"
@@ -637,28 +636,27 @@ static const tool_def_t TOOLS[] = {
      "\"limit\":{\"type\":\"integer\",\"default\":100,\"minimum\":1,\"maximum\":5000,"
      "\"description\":\"Rows/page; gte flags the 5000-node engine ceiling.\"},"
      "\"max_output_tokens\":{\"type\":\"integer\",\"default\":3200,\"minimum\":128,"
-     "\"maximum\":1000000,\"description\":\"Sizing hint; hard ceiling is 4 UTF-8 bytes/token. "
-     "Evidence/args yield before nearest graph rows.\"},"
-     "\"cursor\":{\"type\":\"string\",\"description\":\"Pass next/next_cursor with traversal "
-     "args unchanged; budget may increase.\"},"
+     "\"maximum\":1000000,\"description\":\"4 UTF-8 bytes/token. Drop optional fields before "
+     "rows.\"},"
+     "\"cursor\":{\"type\":\"string\",\"description\":\"Resume with next_cursor and the same args. "
+     "Budget may grow.\"},"
      "\"mode\":{"
      "\"type\":\"string\",\"enum\":[\"calls\",\"data_flow\",\"cross_service\",\"topology\","
      "\"deploy\",\"run\"],"
-     "\"default\":\"calls\",\"description\":\"calls; argument-aware data_flow; service edges; "
-     "topology: infra objects, routes, controllers (from a Resource/Route); deploy: what CI "
-     "jobs and scripts run and deploy; run: what a Service runs (image, Dockerfile, program, "
-     "env).\"},"
+     "\"default\":\"calls\",\"description\":\"calls, data_flow, service edges, topology from "
+     "Resource/Route, deploy from CI, run from Service.\"},"
      "\"include_overrides\":{\"type\":\"boolean\",\"default\":false,"
-     "\"description\":\"For outbound calls, list OVERRIDE implementations separately as possible "
-     "callees. Declared CALLS edges remain unchanged.\"},"
+     "\"description\":\"List possible outbound implementations separately.\"},"
      "\"parameter_name\":{\"type\":\"string\",\"description\":\"data_flow parameter filter.\"},"
      "\"edge_types\":{\"type\":\"array\",\"items\":{"
-     "\"type\":\"string\"}},\"risk_labels\":{\"type\":\"boolean\",\"default\":false,"
+     "\"type\":\"string\"},\"description\":\"CALLS + OVERRIDE follows overrides both "
+     "ways. Each override costs one hop.\"},\"risk_labels\":{\"type\":\"boolean\",\"default\":false,"
      "\"description\":\"Add hop-risk labels.\"},\"include_tests\":{\"type\":\"boolean\","
      "\"default\":false},"
      "\"format\":{\"type\":\"string\",\"enum\":[\"tree\",\"json\"],\"default\":\"tree\","
-     "\"description\":\"tree chooses smaller complete direct/grouped output; json uses stable "
-     "grouped tables.\"},"
+     "\"description\":\"Compact tree or grouped JSON.\"},"
+     "\"topology\":{\"type\":\"boolean\",\"default\":false,"
+     "\"description\":\"Typed edges touching page nodes. Deduplicate across pages.\"},"
      "\"include_evidence\":{\"type\":\"boolean\",\"default\":false,"
      "\"description\":\"Add resolver class and confidence.\"}},"
      "\"required\":[\"function_name\",\"project\"]}"},
@@ -9528,6 +9526,121 @@ static bool trace_root_contains(const trace_edge_context_t *ctx, int64_t node_id
     return false;
 }
 
+typedef struct {
+    int64_t id;
+    const cbm_node_t *node;
+    bool on_page;
+} trace_endpoint_t;
+
+typedef struct {
+    const cbm_edge_info_t *edge;
+    const cbm_node_t *source;
+    const cbm_node_t *target;
+} trace_topology_row_t;
+
+static int trace_endpoint_cmp(const void *a, const void *b) {
+    int64_t x = ((const trace_endpoint_t *)a)->id;
+    int64_t y = ((const trace_endpoint_t *)b)->id;
+    return (x > y) - (x < y);
+}
+
+/* Index the filtered walk once. Keep original edge order and include cross-page
+ * edges whenever either endpoint appears on the requested page. */
+static trace_topology_row_t *trace_topology_rows(const trace_edge_context_t *ctx,
+                                                 const cbm_traverse_result_t *page, int *count) {
+    *count = 0;
+    const cbm_traverse_result_t *full = ctx->full;
+    if (!page->visited_count || !full->edge_count) {
+        return NULL;
+    }
+    size_t n = (size_t)ctx->root_count + full->visited_count;
+    trace_endpoint_t *nodes = safe_realloc(NULL, n * sizeof(*nodes));
+    for (int i = 0; i < ctx->root_count; i++) {
+        nodes[i] = (trace_endpoint_t){ctx->roots[i].id, &ctx->roots[i], false};
+    }
+    for (int i = 0; i < full->visited_count; i++) {
+        const cbm_node_t *node = &full->visited[i].node;
+        nodes[ctx->root_count + i] = (trace_endpoint_t){node->id, node, false};
+    }
+    qsort(nodes, n, sizeof(*nodes), trace_endpoint_cmp);
+    for (int i = 0; i < page->visited_count; i++) {
+        trace_endpoint_t key = {.id = page->visited[i].node.id};
+        trace_endpoint_t *entry = bsearch(&key, nodes, n, sizeof(*nodes), trace_endpoint_cmp);
+        if (entry) {
+            entry->on_page = true;
+        }
+    }
+    trace_topology_row_t *rows = safe_realloc(NULL, (size_t)full->edge_count * sizeof(*rows));
+    for (int i = 0; i < full->edge_count; i++) {
+        const cbm_edge_info_t *edge = &full->edges[i];
+        trace_endpoint_t src = {.id = edge->source_id}, dst = {.id = edge->target_id};
+        const trace_endpoint_t *a = bsearch(&src, nodes, n, sizeof(*nodes), trace_endpoint_cmp);
+        const trace_endpoint_t *b = bsearch(&dst, nodes, n, sizeof(*nodes), trace_endpoint_cmp);
+        if (a && b && (a->on_page || b->on_page)) {
+            rows[(*count)++] = (trace_topology_row_t){edge, a->node, b->node};
+        }
+    }
+    free(nodes);
+    return rows;
+}
+
+enum { TRACE_CONFIDENCE_MAX = 1 };
+
+static yyjson_mut_val *trace_topology_json(yyjson_mut_doc *doc, const trace_edge_context_t *ctx,
+                                           const cbm_traverse_result_t *page) {
+    yyjson_mut_val *out = yyjson_mut_arr(doc);
+    int count = 0;
+    trace_topology_row_t *rows = trace_topology_rows(ctx, page, &count);
+    for (int i = 0; i < count; i++) {
+        const cbm_edge_info_t *edge = rows[i].edge;
+        const cbm_node_t *source = rows[i].source;
+        const cbm_node_t *target = rows[i].target;
+        yyjson_mut_val *item = yyjson_mut_obj(doc);
+        yyjson_mut_obj_add_str(doc, item, "source", source->qualified_name);
+        yyjson_mut_obj_add_str(doc, item, "target", target->qualified_name);
+        yyjson_mut_obj_add_str(doc, item, "type", edge->type);
+        yyjson_doc *properties =
+            edge->properties_json
+                ? yyjson_read(edge->properties_json, strlen(edge->properties_json), 0)
+                : NULL;
+        yyjson_val *props = properties ? yyjson_doc_get_root(properties) : NULL;
+        yyjson_val *recorded = yyjson_obj_get(props, "confidence");
+        double confidence = yyjson_get_num(recorded);
+        if (yyjson_is_num(recorded) && confidence >= 0.0 && confidence <= TRACE_CONFIDENCE_MAX) {
+            yyjson_mut_obj_add_real(doc, item, "confidence", confidence);
+        } else {
+            yyjson_mut_obj_add_null(doc, item, "confidence");
+        }
+        if (props) {
+            yyjson_mut_obj_add_val(doc, item, "properties", yyjson_val_mut_copy(doc, props));
+        } else if (edge->properties_json) {
+            yyjson_mut_obj_add_str(doc, item, "properties", edge->properties_json);
+        }
+        yyjson_doc_free(properties);
+        yyjson_mut_arr_add_val(out, item);
+    }
+    free(rows);
+    return out;
+}
+
+static void trace_topology_tree(cbm_sb_t *sb, const char *key, const trace_edge_context_t *ctx,
+                                const cbm_traverse_result_t *page) {
+    int count = 0;
+    trace_topology_row_t *rows = trace_topology_rows(ctx, page, &count);
+    const char *cols[] = {"source", "target", "type", "properties"};
+    cbm_tree_table_header(sb, key, count, cols, sizeof(cols) / sizeof(cols[0]));
+    for (int i = 0; i < count; i++) {
+        const cbm_edge_info_t *edge = rows[i].edge;
+        cbm_tree_row_begin(sb);
+        cbm_tree_cell_str(sb, rows[i].source->qualified_name, true);
+        cbm_tree_cell_str(sb, rows[i].target->qualified_name, false);
+        cbm_tree_cell_str(sb, edge->type, false);
+        cbm_tree_cell_str(sb, edge->properties_json ? edge->properties_json : "{}", false);
+        cbm_tree_row_end(sb);
+    }
+    free(rows);
+}
+
 static int trace_hop_for_node(const trace_edge_context_t *ctx, int64_t node_id) {
     if (!ctx || !ctx->full) {
         return CBM_NOT_FOUND;
@@ -9890,8 +10003,14 @@ static int node_hop_cmp_hop_id(const void *pa, const void *pb) {
  * under an explicit edge_limit for data-flow/evidence output. Ownership of all
  * heap fields transfers into *out, freed by cbm_store_traverse_free. */
 static int bfs_union_same_name(cbm_store_t *store, const cbm_node_t *nodes, int node_count,
-                               const char *direction, const char **edge_types, int edge_type_count,
-                               int depth, int limit, int edge_limit, cbm_traverse_result_t *out) {
+                               bool inbound, bool dispatch, const char **edge_types,
+                               int edge_type_count, int depth, int limit, int edge_limit,
+                               cbm_traverse_result_t *out) {
+    const char *direction = inbound ? "inbound" : "outbound";
+    if (dispatch) {
+        direction = inbound ? "inbound_override_bidir" : "outbound_override_bidir";
+    }
+    const trace_edge_context_t seeds = {.roots = nodes, .root_count = node_count};
     memset(out, 0, sizeof(*out));
     int vcap = 0, ecap = 0;
     for (int k = 0; k < node_count; k++) {
@@ -9906,6 +10025,10 @@ static int bfs_union_same_name(cbm_store_t *store, const cbm_node_t *nodes, int 
         out->truncated = out->truncated || tr.truncated;
         out->edges_truncated = out->edges_truncated || tr.edges_truncated;
         for (int i = 0; i < tr.visited_count; i++) {
+            /* A second same-name seed can reach the first through its override. */
+            if (dispatch && node_count > 1 && trace_root_contains(&seeds, tr.visited[i].node.id)) {
+                continue;
+            }
             bool dup = false;
             for (int j = 0; j < out->visited_count; j++) {
                 if (out->visited[j].node.id == tr.visited[i].node.id) {
@@ -10314,6 +10437,9 @@ static uint64_t trace_params_hash(const char *project, const char *func_name, co
     yyjson_doc *doc = args ? yyjson_read(args, strlen(args), 0) : NULL;
     yyjson_val *root = doc ? yyjson_doc_get_root(doc) : NULL;
     yyjson_val *types = root && yyjson_is_obj(root) ? yyjson_obj_get(root, "edge_types") : NULL;
+    if (yyjson_is_true(yyjson_obj_get(root, "topology"))) {
+        h = cursor_fnv1a64("|topology", h);
+    }
     h = cursor_fnv1a64("|edge_types=", h);
     if (types && yyjson_is_arr(types)) {
         size_t index;
@@ -10649,7 +10775,7 @@ static void bfs_to_adaptive_tree_table(cbm_sb_t *sb, const char *key, cbm_traver
 }
 
 static void trace_emit_omitted_optional_fields_tree(cbm_sb_t *sb, bool risk_labels, bool data_flow,
-                                                    bool include_evidence) {
+                                                    bool include_evidence, bool topology) {
     char names[CBM_SZ_64] = "";
     size_t used = 0;
     if (risk_labels) {
@@ -10662,12 +10788,16 @@ static void trace_emit_omitted_optional_fields_tree(cbm_sb_t *sb, bool risk_labe
         (void)snprintf(names + used, sizeof(names) - used, "%sstrategy,confidence",
                        used ? "," : "");
     }
+    if (topology) {
+        used = strlen(names);
+        (void)snprintf(names + used, sizeof(names) - used, "%stopology", used ? "," : "");
+    }
     cbm_tree_scalar_str(sb, "omitted_optional_fields", names);
 }
 
 static void trace_emit_omitted_optional_fields_json(yyjson_mut_doc *doc, yyjson_mut_val *root,
                                                     bool risk_labels, bool data_flow,
-                                                    bool include_evidence) {
+                                                    bool include_evidence, bool topology) {
     yyjson_mut_val *names = yyjson_mut_arr(doc);
     if (risk_labels) {
         yyjson_mut_arr_add_str(doc, names, "risk");
@@ -10678,6 +10808,9 @@ static void trace_emit_omitted_optional_fields_json(yyjson_mut_doc *doc, yyjson_
     if (include_evidence) {
         yyjson_mut_arr_add_str(doc, names, "strategy");
         yyjson_mut_arr_add_str(doc, names, "confidence");
+    }
+    if (topology) {
+        yyjson_mut_arr_add_str(doc, names, "topology");
     }
     yyjson_mut_obj_add_val(doc, root, "omitted_optional_fields", names);
 }
@@ -11001,6 +11134,7 @@ static char *handle_trace_call_path(cbm_mcp_server_t *srv, const char *args) {
      * inflation the tree format exists to avoid. Opt in when you need to judge
      * whether an edge is trustworthy. */
     bool include_evidence = cbm_mcp_get_bool_arg(args, "include_evidence");
+    bool topology = cbm_mcp_get_bool_arg(args, "topology");
 
     if (!func_name) {
         free(project);
@@ -11199,7 +11333,13 @@ static char *handle_trace_call_path(cbm_mcp_server_t *srv, const char *args) {
     cbm_traverse_result_t tr_in = {0};
 
     bool data_flow = mode && strcmp(mode, "data_flow") == 0;
-    bool need_edge_data = data_flow || include_evidence;
+    bool trace_includes_calls = false, has_override = false;
+    for (int i = 0; i < edge_type_count; i++) {
+        trace_includes_calls |= strcmp(edge_types[i], "CALLS") == 0;
+        has_override |= strcmp(edge_types[i], "OVERRIDE") == 0;
+    }
+    bool dispatch_composition = trace_includes_calls && has_override;
+    bool need_edge_data = data_flow || include_evidence || topology;
     int edge_data_limit = need_edge_data ? MCP_BFS_LIMIT_MAX : 0;
 
     (void)sel; /* union across all same-name nodes — see bfs_union_same_name (#546) */
@@ -11211,14 +11351,14 @@ static char *handle_trace_call_path(cbm_mcp_server_t *srv, const char *args) {
      * size (trace_limit) only bounds what THIS response emits. */
     int traversal_rc = CBM_STORE_OK;
     if (do_outbound) {
-        traversal_rc =
-            bfs_union_same_name(store, nodes, node_count, "outbound", edge_types, edge_type_count,
-                                depth, MCP_BFS_LIMIT_MAX, edge_data_limit, &tr_out);
+        traversal_rc = bfs_union_same_name(store, nodes, node_count, false, dispatch_composition,
+                                           edge_types, edge_type_count, depth, MCP_BFS_LIMIT_MAX,
+                                           edge_data_limit, &tr_out);
     }
     if (traversal_rc == CBM_STORE_OK && do_inbound) {
         traversal_rc =
-            bfs_union_same_name(store, nodes, node_count, "inbound", edge_types, edge_type_count,
-                                depth, MCP_BFS_LIMIT_MAX, edge_data_limit, &tr_in);
+            bfs_union_same_name(store, nodes, node_count, true, dispatch_composition, edge_types,
+                                edge_type_count, depth, MCP_BFS_LIMIT_MAX, edge_data_limit, &tr_in);
     }
     if (traversal_rc != CBM_STORE_OK) {
         cbm_store_traverse_free(&tr_out);
@@ -11298,17 +11438,10 @@ static char *handle_trace_call_path(cbm_mcp_server_t *srv, const char *args) {
     int budget_search_best = 0;
     bool budget_search_active = false;
     bool output_budget_hit = false;
-    bool emit_optional_fields = risk_labels || data_flow || include_evidence;
+    bool emit_optional_fields = risk_labels || data_flow || include_evidence || topology;
     bool optional_fields_omitted = false;
     char *json = NULL;
 
-    bool trace_includes_calls = false;
-    for (int i = 0; i < edge_type_count; i++) {
-        if (strcmp(edge_types[i], "CALLS") == 0) {
-            trace_includes_calls = true;
-            break;
-        }
-    }
     /* include_overrides: the possible callees of the outbound rows this page
      * requests, computed once. They are optional output: under the byte
      * ceiling they yield before every other field and every graph row. */
@@ -11452,6 +11585,14 @@ render_trace_output:;
                                            &in_edge_ctx);
             }
         }
+        if (topology && emit_optional_fields) {
+            if (do_outbound) {
+                trace_topology_tree(&sb, "callees_edges", &out_edge_ctx, &view_out);
+            }
+            if (do_inbound) {
+                trace_topology_tree(&sb, "callers_edges", &in_edge_ctx, &view_in);
+            }
+        }
         if (trace_truncated) {
             cbm_tree_scalar_bool(&sb, "truncated", true);
             cbm_tree_scalar_bool(&sb, "has_more", more_rows);
@@ -11467,7 +11608,7 @@ render_trace_output:;
             if (optional_fields_omitted) {
                 cbm_tree_scalar_bool(&sb, "optional_fields_omitted", true);
                 trace_emit_omitted_optional_fields_tree(&sb, risk_labels, data_flow,
-                                                        include_evidence);
+                                                        include_evidence, topology);
             }
             if (possibles_omitted) {
                 cbm_tree_scalar_bool(&sb, "possible_callees_omitted", true);
@@ -11539,6 +11680,16 @@ render_trace_output:;
                                  data_flow && emit_optional_fields,
                                  include_evidence && emit_optional_fields, &in_edge_ctx));
         }
+        if (topology && emit_optional_fields) {
+            if (do_outbound) {
+                yyjson_mut_obj_add_val(doc, root, "callees_edges",
+                                       trace_topology_json(doc, &out_edge_ctx, &view_out));
+            }
+            if (do_inbound) {
+                yyjson_mut_obj_add_val(doc, root, "callers_edges",
+                                       trace_topology_json(doc, &in_edge_ctx, &view_in));
+            }
+        }
         if (trace_truncated) {
             yyjson_mut_obj_add_bool(doc, root, "truncated", true);
             yyjson_mut_obj_add_bool(doc, root, "has_more", more_rows);
@@ -11554,7 +11705,7 @@ render_trace_output:;
             if (optional_fields_omitted) {
                 yyjson_mut_obj_add_bool(doc, root, "optional_fields_omitted", true);
                 trace_emit_omitted_optional_fields_json(doc, root, risk_labels, data_flow,
-                                                        include_evidence);
+                                                        include_evidence, topology);
             }
             if (possibles_omitted) {
                 yyjson_mut_obj_add_bool(doc, root, "possible_callees_omitted", true);
@@ -11616,7 +11767,7 @@ render_trace_output:;
                 if (optional_fields_omitted) {
                     cbm_tree_scalar_bool(&floor, "optional_fields_omitted", true);
                     trace_emit_omitted_optional_fields_tree(&floor, risk_labels, data_flow,
-                                                            include_evidence);
+                                                            include_evidence, topology);
                 }
                 if (possibles_omitted) {
                     cbm_tree_scalar_bool(&floor, "possible_callees_omitted", true);
@@ -11650,7 +11801,7 @@ render_trace_output:;
                 if (optional_fields_omitted) {
                     yyjson_mut_obj_add_bool(floor_doc, floor, "optional_fields_omitted", true);
                     trace_emit_omitted_optional_fields_json(floor_doc, floor, risk_labels,
-                                                            data_flow, include_evidence);
+                                                            data_flow, include_evidence, topology);
                 }
                 if (possibles_omitted) {
                     yyjson_mut_obj_add_bool(floor_doc, floor, "possible_callees_omitted", true);

@@ -742,20 +742,33 @@ static bool gm_expand_level(gm_walk_t *w, const gm_list_t *frontier, gm_list_t *
     return true;
 }
 
-bool cbm_graph_mem_bfs(const cbm_graph_mem_t *g, int64_t start, bool inbound,
-                       cbm_graph_mem_types_t mask, int max_depth, cbm_graph_mem_hop_t **out,
-                       int *count) {
+static void gm_walk_direction(gm_walk_t *walk, const cbm_graph_mem_t *graph, bool inbound,
+                              cbm_graph_mem_types_t mask) {
+    walk->off = inbound ? graph->in_off : graph->out_off;
+    walk->nbr = inbound ? graph->in_nbr : graph->out_nbr;
+    walk->type = inbound ? graph->in_type : graph->out_type;
+    walk->mask = mask;
+}
+
+bool cbm_graph_mem_bfs_dispatch(const cbm_graph_mem_t *g, int64_t start, bool inbound,
+                                cbm_graph_mem_types_t mask, bool dispatch,
+                                int max_depth, cbm_graph_mem_hop_t **out, int *count) {
     *out = NULL;
     *count = 0;
     if (!g || max_depth < 1 || mask == 0 || start < 0 || start >= (int64_t)g->n_ids) {
         return true; /* nothing reachable: the CTE yields only the anchor */
     }
+    static const char *const override_type[] = {"OVERRIDE"};
+    cbm_graph_mem_types_t reverse_mask =
+        dispatch ? (cbm_graph_mem_type_mask(g, override_type, 1) & mask) : 0;
     gm_walk_t w = {
         .off = inbound ? g->in_off : g->out_off,
         .nbr = inbound ? g->in_nbr : g->out_nbr,
         .type = inbound ? g->in_type : g->out_type,
         .mask = mask,
         .start = (uint32_t)start,
+        /* A mixed dispatch walk can immediately cross the same override back. */
+        .start_back = dispatch,
     };
     gm_list_t frontier = {0};
     gm_list_t next = {0};
@@ -763,7 +776,12 @@ bool cbm_graph_mem_bfs(const cbm_graph_mem_t *g, int64_t start, bool inbound,
     for (int hop = 1; ok && hop <= max_depth && frontier.count > 0; hop++) {
         size_t level_begin = w.out.count;
         next.count = 0;
+        gm_walk_direction(&w, g, inbound, mask);
         ok = gm_expand_level(&w, &frontier, &next, hop);
+        if (ok && reverse_mask != 0) {
+            gm_walk_direction(&w, g, !inbound, reverse_mask);
+            ok = gm_expand_level(&w, &frontier, &next, hop);
+        }
         if (ok && w.out.count - level_begin > 1) {
             qsort(w.out.rows + level_begin, w.out.count - level_begin, sizeof(cbm_graph_mem_hop_t),
                   gm_hop_id_cmp);
@@ -782,6 +800,12 @@ bool cbm_graph_mem_bfs(const cbm_graph_mem_t *g, int64_t start, bool inbound,
     *out = w.out.rows;
     *count = (int)w.out.count;
     return true;
+}
+
+bool cbm_graph_mem_bfs(const cbm_graph_mem_t *g, int64_t start, bool inbound,
+                       cbm_graph_mem_types_t mask, int max_depth, cbm_graph_mem_hop_t **out,
+                       int *count) {
+    return cbm_graph_mem_bfs_dispatch(g, start, inbound, mask, false, max_depth, out, count);
 }
 
 void cbm_graph_mem_hops_free(cbm_graph_mem_hop_t *hops) {
