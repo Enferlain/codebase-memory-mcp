@@ -741,6 +741,25 @@ static char *ha_build_copilot_json(const char *text) {
     return json;
 }
 
+/* Antigravity accepts injected steps on SessionStart. Tool events have no
+ * equivalent additionalContext channel. */
+static char *ha_build_antigravity_json(const char *text) {
+    yyjson_mut_doc *doc = yyjson_mut_doc_new(NULL);
+    if (!doc) {
+        return NULL;
+    }
+    yyjson_mut_val *root = yyjson_mut_obj(doc);
+    yyjson_mut_val *steps = yyjson_mut_obj_add_arr(doc, root, "injectSteps");
+    yyjson_mut_val *step = yyjson_mut_arr_add_obj(doc, steps);
+    yyjson_mut_val *message = yyjson_mut_obj_add_obj(doc, step, "systemMessage");
+    yyjson_mut_doc_set_root(doc, root);
+    char *json = yyjson_mut_obj_add_str(doc, message, "systemMessage", text)
+                     ? yyjson_mut_write(doc, 0, NULL)
+                     : NULL;
+    yyjson_mut_doc_free(doc);
+    return json;
+}
+
 /* Hermes pre_llm_call shell hooks inject context through one top-level key. */
 static char *ha_build_hermes_json(const char *text) {
     yyjson_mut_doc *doc = yyjson_mut_doc_new(NULL);
@@ -1102,6 +1121,7 @@ typedef enum {
     HA_DIALECT_EVENT = 0,
     HA_DIALECT_COPILOT,
     HA_DIALECT_HERMES,
+    HA_DIALECT_ANTIGRAVITY,
     HA_DIALECT_QODER,
     HA_DIALECT_KIMI,
     HA_DIALECT_DEVIN,
@@ -1118,6 +1138,8 @@ static bool ha_dialect_from_name(const char *name, ha_lifecycle_dialect_t *diale
     }
     if (strcmp(name, "copilot") == 0) {
         *dialect = HA_DIALECT_COPILOT;
+    } else if (strcmp(name, "antigravity") == 0) {
+        *dialect = HA_DIALECT_ANTIGRAVITY;
     } else if (strcmp(name, "hermes") == 0) {
         *dialect = HA_DIALECT_HERMES;
     } else if (strcmp(name, "qoder") == 0) {
@@ -1152,7 +1174,7 @@ static bool ha_dialect_event_supported(ha_lifecycle_dialect_t dialect, const cha
     if (dialect == HA_DIALECT_QODER || dialect == HA_DIALECT_QWEN) {
         return ha_lifecycle_event_supported(event);
     }
-    if (dialect == HA_DIALECT_FACTORY) {
+    if (dialect == HA_DIALECT_FACTORY || dialect == HA_DIALECT_ANTIGRAVITY) {
         return strcmp(event, "SessionStart") == 0;
     }
     if (dialect == HA_DIALECT_GEMINI || dialect == HA_DIALECT_AUGMENT) {
@@ -1743,7 +1765,20 @@ static char *ha_lifecycle_json_from_root(cbm_mcp_server_t *srv, yyjson_val *root
         owned_server = cbm_mcp_server_new(NULL);
         srv = owned_server;
     }
-    const char *cwd = ha_normalized_cwd_with_server(root, srv, cwd_buffer, sizeof(cwd_buffer));
+    const char *cwd = NULL;
+    if (dialect == HA_DIALECT_ANTIGRAVITY) {
+        /* An empty workspace must never fall back to the daemon process cwd. */
+        cwd = ha_obj_str(root, "cwd");
+        if (!cwd || !*cwd) {
+            cwd = yyjson_get_str(yyjson_arr_get(yyjson_obj_get(root, "workspacePaths"), 0));
+        }
+        if (!cwd || !cbm_hook_path_is_abs(cwd) || strlen(cwd) >= sizeof(cwd_buffer)) {
+            cbm_mcp_server_free(owned_server);
+            return NULL;
+        }
+    } else {
+        cwd = ha_normalized_cwd_with_server(root, srv, cwd_buffer, sizeof(cwd_buffer));
+    }
     /* Read ignore_worktrees first and do nothing else for it while it is off.
      * cbm_mcp_server_new(NULL) has no store, and srv may be the daemon's
      * session server, so the read leaves srv untouched (see
@@ -1816,6 +1851,9 @@ static char *ha_lifecycle_json_from_root(cbm_mcp_server_t *srv, yyjson_val *root
     free(project);
     if (dialect == HA_DIALECT_COPILOT) {
         return ha_build_copilot_json(context);
+    }
+    if (dialect == HA_DIALECT_ANTIGRAVITY) {
+        return ha_build_antigravity_json(context);
     }
     if (dialect == HA_DIALECT_HERMES) {
         return ha_build_hermes_json(context);

@@ -7,11 +7,11 @@ other MCP clients on the same WSL/Linux account.
 Last installed and verified: **2026-12-12**
 
 - Binary: `/home/imi/.local/bin/codebase-memory-mcp`
-- Expected SHA-256: `b96ca0838d789d0ace602c39e4118c4788dd0a6c4d0649568047c540088be3b0`
-- Version: `0.13.0-fork.1`
+- Expected SHA-256: `a364cffe94d2f624d5aff55c9c6add4e2c26b16316ea44b36c13e1078a7ee3f9`
+- Version: `0.13.0-fork.2`
 - Source checkout: `/home/imi/Projects/codebase-memory-mcp`
 - Source branch: `fork/v0.13.0-patches`
-- Source baseline: upstream v0.13.0 (`297cc707`) with two local changes
+- Source baseline: upstream v0.13.0 (`297cc707`) with three local changes
 
 See [FORK_UPSTREAM_GAPS.md](FORK_UPSTREAM_GAPS.md) for the fixes and known
 limitations carried by this build.
@@ -42,21 +42,46 @@ sha256sum /home/imi/.local/bin/codebase-memory-mcp
 ```
 
 The checksum should match the value at the top of this file. At this snapshot,
-the installed executable reports `0.13.0-fork.1`; the daemon build fingerprint
-starts with `b96ca0838d78`.
+the installed executable reports `0.13.0-fork.2`; the daemon build fingerprint
+starts with `a364cffe94d2`.
 
-Client registrations checked after the 2026-10-19 configuration refresh:
+## WSL client setup
 
-| Client | Local fork registered? | Configuration checked |
+The six harnesses share one skill body. Each harness has its own discovery
+path. The managed instruction contains one line.
+
+> For structural codebase exploration, use the installed `codebase-memory` skill.
+
+| Client | Global pointer | Skill directory under home |
 | --- | --- | --- |
-| Codex | Yes | `/home/imi/.codex/config.toml` |
-| Claude Code | Yes | `/home/imi/.claude.json` |
-| Antigravity / `agy` | Yes | `/home/imi/.gemini/config/mcp_config.json` |
-| Hermes | Yes (existing `codebase-memory` alias) | `/home/imi/.hermes/config.yaml` |
+| Codex | `.codex/AGENTS.md` | `.agents/skills` |
+| Claude Code | `.claude/CLAUDE.md` | `.claude/skills` |
+| OpenCode | `.config/opencode/AGENTS.md` | `.config/opencode/skills` |
+| OMP | `.omp/agent/AGENTS.md` | `.omp/agent/skills` |
+| Antigravity CLI and VS Code extension | `.gemini/AGENTS.md` | `.gemini/config/skills` |
+| Hermes | Existing `pre_llm_call` context hook | `.hermes/skills` |
 
-The December upgrade used `--skip-config` and preserved client settings.
-For the October configuration refresh, see the historical log at
-`49685e79:docs/upstream-audit/2026-10-19/deployment/integration-refresh.log`.
+Refresh the WSL setup with the installed fork. Preview without writes by
+adding `--dry-run` to the first command. Check for local skill edits before
+using `--force`. The second command refreshes only the Hermes skill, preserving
+its existing MCP alias and hook. Run it only after the first command succeeds.
+
+```bash
+codebase-memory-mcp install --skip-binary --hooks --force \
+  --clients=claude,codex,opencode,antigravity,omp -y &&
+install -Dm600 "$HOME/.agents/skills/codebase-memory/SKILL.md" \
+  "$HOME/.hermes/skills/codebase-memory/SKILL.md"
+```
+
+Keep the client list explicit. Auto-detection can find Gemini CLI via PATH
+or its settings file. Selecting `gemini` installs its own integration and
+writes full guidance to `~/.gemini/GEMINI.md`. The `vscode` token targets
+Copilot. Use `antigravity` for Google's VS Code extension.
+
+Restart clients after installation. Codex may require re-trusting changed
+commands in `/hooks`. Use `opencode mcp list` to check OpenCode. The
+`OMP_PROFILE` and `PI_CODING_AGENT_DIR` settings can select a different OMP
+agent directory.
 
 ## Generic JSON configuration
 
@@ -104,52 +129,34 @@ present.
 An `hcom claude` launch does not proxy MCP itself: the launched Claude client
 still needs to read a Claude configuration containing this entry.
 
-## Antigravity and `hcom run agy`
+## Antigravity in VS Code and agy
 
-Antigravity uses:
+Both use the effective user's `~/.gemini/config/mcp_config.json`. The WSL
+extension and CLI use the Linux executable. Native Windows has a separate
+home and executable. A worker launched by `hcom agy` needs access to the
+same WSL home to see the same settings.
 
-```text
-~/.gemini/config/mcp_config.json
-```
+The fork writes its pointer to `~/.gemini/AGENTS.md`. It leaves Gemini CLI
+settings and `GEMINI.md` alone when only Antigravity is selected. If migrating
+an older install, remove the old CBM marker block in `GEMINI.md` once. Preserve
+any surrounding instructions.
 
-Put the generic JSON entry there. On this machine the exact file is
-`/home/imi/.gemini/config/mcp_config.json` and is already configured.
-
-`hcom run agy` launches the Antigravity client, so a newly launched worker uses
-that same Gemini/Antigravity MCP configuration for its effective home. If an
-isolated profile changes `HOME` or `GEMINI_CLI_HOME`, put the file under that
-profile's effective `.gemini/config/` directory instead. Stop and relaunch the
-worker after changing it; an already running worker will not gain the tools.
-
-`GEMINI.md` controls when the model prefers graph discovery; the MCP JSON is
-what makes the tools callable. Both are useful, but they solve different parts
-of the integration.
+On POSIX, the installer adds a `codebase-memory-mcp` group to
+`~/.gemini/config/hooks.json`. The `SessionStart` command supplies project
+identity and graph guidance via `injectSteps` when the CBM daemon is available.
+It does not reindex on edit or intercept searches. The
+[Antigravity hook contract](https://antigravity.google/docs/hooks/?tab=cli)
+defines this event for new conversations. Check coverage again after edits.
+Use `--no-hooks` to remove the matching command. That flag also changes the
+saved hook preference for later installs.
 
 ## Hermes
 
-Hermes is **not currently configured** with this server on this machine. Its
-existing config contains a safety rule that blocks the broad CBM `install`
-command, so add only this server explicitly:
-
-```bash
-hermes mcp add codebase-memory-mcp \
-  --command /home/imi/.local/bin/codebase-memory-mcp
-```
-
-Equivalent YAML under `$HERMES_HOME/config.yaml` (normally
-`~/.hermes/config.yaml`) is:
-
-```yaml
-mcp_servers:
-  codebase-memory-mcp:
-    command: /home/imi/.local/bin/codebase-memory-mcp
-    args: []
-    enabled: true
-```
-
-Merge that mapping with the existing `mcp_servers`; do not replace the other
-entries. Restart Hermes and confirm the discovered `mcp_...` tools before
-relying on them.
+This account has an enabled `codebase-memory` alias in
+`~/.hermes/config.yaml` and a `pre_llm_call` hook. Keep that alias. The
+upstream YAML editor cannot reconcile this particular configuration.
+Hermes reads project-level `AGENTS.md` files. Keep the skill under its
+profile's `skills/` directory and leave `SOUL.md` alone.
 
 ## Other MCP clients
 

@@ -915,7 +915,11 @@ static int cli_test_cmd_dispatch(int (*command)(int, char **), int argc, char **
 }
 
 static int cli_test_cmd_install(int argc, char **argv) {
-    return cli_test_cmd_dispatch(cbm_cmd_install, argc, argv);
+    int result = cli_test_cmd_dispatch(cbm_cmd_install, argc, argv);
+    /* Each invocation represents a separate CLI process. A --clients filter
+     * must not leak into later tests that call the plan builder directly. */
+    cbm_cli_set_client_selection_for_testing(NULL);
+    return result;
 }
 
 /* An install whose running binary is the image probe (tests/test_image_probe.h),
@@ -9388,7 +9392,8 @@ TEST(cli_existing_agents_install_durable_child_context) {
     snprintf(path, sizeof(path), "%s/.kiro/steering/codebase-memory.md", tmpdir);
     files_ok = files_ok && test_file_contains_all(path, durable, 4);
     snprintf(path, sizeof(path), "%s/.config/opencode/AGENTS.md", tmpdir);
-    files_ok = files_ok && test_file_contains_all(path, durable, 4);
+    files_ok = files_ok && test_file_contains_all(
+                               path, (const char *const[]){"installed `codebase-memory` skill"}, 1);
 #ifdef _WIN32
     snprintf(path, sizeof(path), "%s/AppData/Roaming/Zed/AGENTS.md", tmpdir);
 #else
@@ -11552,6 +11557,7 @@ TEST(cli_registry_routes_omp_via_profile_and_pi_coding_agent_dir) {
     char omp_profile_mcp[768];
     char omp_relocated_mcp[768];
     char omp_default_agent[768];
+    char omp_instructions[768];
     char omp_profile_agent[768];
     char omp_relocated_agent[768];
     snprintf(omp_default_dir, sizeof(omp_default_dir), "%s/.omp/agent", tmpdir);
@@ -11560,6 +11566,7 @@ TEST(cli_registry_routes_omp_via_profile_and_pi_coding_agent_dir) {
     snprintf(omp_default_mcp, sizeof(omp_default_mcp), "%s/mcp.json", omp_default_dir);
     snprintf(omp_profile_mcp, sizeof(omp_profile_mcp), "%s/mcp.json", omp_profile_dir);
     snprintf(omp_relocated_mcp, sizeof(omp_relocated_mcp), "%s/mcp.json", omp_relocated_dir);
+    snprintf(omp_instructions, sizeof(omp_instructions), "%s/AGENTS.md", omp_default_dir);
     snprintf(omp_default_agent, sizeof(omp_default_agent), "%s/agents/codebase-memory.md",
              omp_default_dir);
     snprintf(omp_profile_agent, sizeof(omp_profile_agent), "%s/agents/codebase-memory.md",
@@ -11582,8 +11589,8 @@ TEST(cli_registry_routes_omp_via_profile_and_pi_coding_agent_dir) {
         default_plan && strstr(default_plan, "\"omp\"") &&
         test_json_string_array_contains(default_root, "config_files_planned", omp_default_mcp) &&
         test_json_string_array_contains(default_root, "agent_files_planned", omp_default_agent) &&
-        !test_json_string_array_contains(default_root, "instruction_files_planned",
-                                         omp_default_dir);
+        test_json_string_array_contains(default_root, "instruction_files_planned",
+                                        omp_instructions);
     yyjson_doc_free(default_doc);
     free(default_plan);
 
@@ -11652,8 +11659,7 @@ TEST(cli_registry_routes_omp_via_profile_and_pi_coding_agent_dir) {
                 default_plan_ok, profile_plan_ok, relocated_plan_ok, fallback_plan_ok,
                 plan_did_not_mutate);
         FAIL("OMP must resolve ~/.omp/agent under the documented fallback, honor OMP_PROFILE "
-             "named-profile layout, follow PI_CODING_AGENT_DIR relocations, and never write a "
-             "global AGENTS.md");
+             "named-profile layout and plan the skill pointer in the effective agent directory");
     }
     PASS();
 }
@@ -11705,7 +11711,8 @@ TEST(cli_registry_omp_named_profile_install_and_uninstall_preserve_user_content)
     bool installed =
         install_rc == 0 && installed_mcp && strstr(installed_mcp, "codebase-memory-mcp") &&
         strstr(installed_mcp, binary_path) && installed_instructions &&
-        strcmp(installed_instructions, user_instructions) == 0 &&
+        strstr(installed_instructions, user_instructions) &&
+        strstr(installed_instructions, "installed `codebase-memory` skill") &&
         test_file_contains_all(
             skill_path,
             (const char *const[]){"search_graph", "trace_path", "Sessions and Subagents"}, 3U) &&
@@ -13191,18 +13198,78 @@ TEST(cli_antigravity_plan_uses_documented_global_files) {
     test_mkdirp(dir);
 
     char *json = cbm_build_install_plan_json(tmpdir, "/usr/local/bin/codebase-memory-mcp");
-    bool has_global_rules = json && strstr(json, "/.gemini/GEMINI.md") != NULL;
+    bool has_global_rules = json && strstr(json, "/.gemini/AGENTS.md") &&
+                            strstr(json, "/.gemini/config/skills/codebase-memory/SKILL.md");
+#ifndef _WIN32
+    has_global_rules = has_global_rules && strstr(json, "/.gemini/config/hooks.json");
+#endif
     bool has_invalid_rules = json && strstr(json, "/antigravity-cli/AGENTS.md") != NULL;
     bool has_invalid_hooks = json && strstr(json, "/antigravity-cli/settings.json") != NULL;
 
     free(json);
     test_rmdir_r(tmpdir);
     if (!has_global_rules)
-        FAIL("Antigravity install must use the documented global ~/.gemini/GEMINI.md rules");
+        FAIL("Antigravity install must plan the global AGENTS.md, skill and supported hooks");
     if (has_invalid_rules || has_invalid_hooks)
         FAIL("Antigravity install must not write undocumented AGENTS.md or SessionStart settings");
     PASS();
 }
+
+#ifndef _WIN32
+TEST(cli_antigravity_preserves_user_rules_and_hooks) {
+    char home[] = "/tmp/cbm-agy-XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(home));
+    char *old_home = save_test_env("HOME");
+    char *old_path = save_test_env("PATH");
+    char *old_cache = save_test_env("CBM_CACHE_DIR");
+    cbm_setenv("HOME", home, 1);
+    cbm_setenv("PATH", home, 1);
+    cbm_setenv("CBM_CACHE_DIR", home, 1);
+    char path[512], hooks[512], rules[512], gemini[512], skill[512];
+    snprintf(path, sizeof(path), "%s/.gemini/antigravity-cli", home);
+    test_mkdirp(path);
+    snprintf(path, sizeof(path), "%s/.gemini/config", home);
+    test_mkdirp(path);
+    snprintf(hooks, sizeof(hooks), "%s/.gemini/config/hooks.json", home);
+    snprintf(skill, sizeof(skill), "%s/.gemini/config/skills/codebase-memory/SKILL.md", home);
+    snprintf(rules, sizeof(rules), "%s/.gemini/AGENTS.md", home);
+    snprintf(gemini, sizeof(gemini), "%s/.gemini/GEMINI.md", home);
+    write_test_file(rules, "User rules\n");
+    write_test_file(gemini, "Keep Gemini instructions\n");
+    write_test_file(hooks, "{\"other\":{\"SessionStart\":[]}}\n");
+    char *enable[] = {"--hooks", "--skip-binary", "--clients=antigravity", "--yes"};
+    char *disable[] = {"--no-hooks", "--skip-binary", "--clients=antigravity", "--yes"};
+    bool ok = cli_test_cmd_install(4, enable) == 0 && cli_test_cmd_install(4, enable) == 0;
+    char *content = read_test_file_alloc(hooks);
+    char *instructions = read_test_file_alloc(rules);
+    char *other = read_test_file_alloc(gemini);
+    ok = ok && content && strstr(content, "\"other\"") &&
+         test_count_substring(content, "hook-augment --dialect antigravity") == 1 &&
+         cbm_file_exists(skill) && instructions && strstr(instructions, "User rules") &&
+         test_count_substring(instructions, "installed `codebase-memory` skill") == 1 &&
+         other && strcmp(other, "Keep Gemini instructions\n") == 0;
+    free(content);
+    free(instructions);
+    free(other);
+    int disabled = cli_test_cmd_install(4, disable);
+    content = read_test_file_alloc(hooks);
+    ok = ok && disabled == 0 && content && strstr(content, "\"other\"") &&
+         !strstr(content, "hook-augment");
+    free(content);
+    const char *custom = "{\"codebase-memory-mcp\":{\"SessionStart\":[],\"Stop\":[]}}\n";
+    write_test_file(hooks, custom);
+    int conflict = cli_test_cmd_install(4, enable);
+    content = read_test_file_alloc(hooks);
+    ok = ok && conflict != 0 && content && strcmp(content, custom) == 0;
+    free(content);
+    restore_test_env("HOME", old_home);
+    restore_test_env("PATH", old_path);
+    restore_test_env("CBM_CACHE_DIR", old_cache);
+    test_rmdir_r(home);
+    ASSERT_TRUE(ok);
+    PASS();
+}
+#endif
 
 TEST(cli_opencode_honors_custom_config) {
     char tmpdir[256];
@@ -16806,6 +16873,28 @@ TEST(cli_hook_augment_post_read_event_and_path_contract) {
         "{\"hook_event_name\":\"PostToolUse\",\"tool_name\":\"Read\","
         "\"tool_input\":{\"file_path\":\"a.c\"},\"cwd\":\"relative\"}",
         NULL, "context", path, sizeof(path)));
+    PASS();
+}
+
+TEST(cli_hook_augment_antigravity_session) {
+    const char *input =
+        "{\"hookEventName\":\"SessionStart\",\"cwd\":\"\",\"workspacePaths\":[\"/unindexed/agy\"]}";
+    char *output = cbm_hook_augment_lifecycle_json_for_dialect(input, NULL, "antigravity");
+    ASSERT_NOT_NULL(output);
+    yyjson_doc *doc = yyjson_read(output, strlen(output), 0);
+    ASSERT_NOT_NULL(doc);
+    yyjson_val *root = yyjson_doc_get_root(doc);
+    ASSERT_EQ(yyjson_obj_size(root), 1U);
+    yyjson_val *steps = yyjson_obj_get(root, "injectSteps");
+    ASSERT_EQ(yyjson_arr_size(steps), 1U);
+    yyjson_val *message = yyjson_obj_get(yyjson_arr_get(steps, 0), "systemMessage");
+    const char *context = yyjson_get_str(yyjson_obj_get(message, "systemMessage"));
+    ASSERT(context && strstr(context, "search_graph"));
+    yyjson_doc_free(doc);
+    free(output);
+    ASSERT_NULL(cbm_hook_augment_lifecycle_json_for_dialect(
+        "{\"hookEventName\":\"SessionStart\",\"cwd\":\"\"}", NULL, "antigravity"));
+    ASSERT_NULL(cbm_hook_augment_lifecycle_json_for_dialect(input, "PostToolUse", "antigravity"));
     PASS();
 }
 
@@ -22153,6 +22242,9 @@ SUITE(cli_b) {
     RUN_TEST(cli_gemini_installs_dedicated_graph_subagent);
     RUN_TEST(cli_antigravity_does_not_imply_gemini);
     RUN_TEST(cli_antigravity_plan_uses_documented_global_files);
+#ifndef _WIN32
+    RUN_TEST(cli_antigravity_preserves_user_rules_and_hooks);
+#endif
     RUN_TEST(cli_opencode_honors_custom_config);
     RUN_TEST(cli_opencode_prefers_existing_jsonc_config_discussion1560);
     RUN_TEST(cli_opencode_accepts_entry_annotated_with_enabled_issue1630);
@@ -22221,6 +22313,7 @@ SUITE(cli_b) {
     RUN_TEST(cli_hook_augment_subagent_tier_router_contract);
     RUN_TEST(cli_hook_augment_subagent_no_project_guidance_is_read_only);
     RUN_TEST(cli_hook_augment_post_read_event_and_path_contract);
+    RUN_TEST(cli_hook_augment_antigravity_session);
     RUN_TEST(cli_hook_augment_hermes_dialect_contract);
     RUN_TEST(cli_hook_augment_qoder_lifecycle_contract);
 #ifndef _WIN32

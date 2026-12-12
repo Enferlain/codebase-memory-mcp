@@ -2251,7 +2251,7 @@ static const char *const released_skill_contents[] = {
 };
 enum { RELEASED_SKILL_CONTENT_COUNT = 6 };
 
-static const char codex_instructions_content[] =
+static const char skill_pointer_content[] =
     "For structural codebase exploration, use the installed `codebase-memory` skill.\n";
 
 /* Old skill names — cleaned up during install to remove stale directories. */
@@ -2282,7 +2282,7 @@ const char *cbm_cli_released_skill_content_at(size_t index) {
 #endif
 
 const char *cbm_get_codex_instructions(void) {
-    return codex_instructions_content;
+    return skill_pointer_content;
 }
 
 /* ── Recursive mkdir (via compat_fs) ──────────────────────────── */
@@ -4649,7 +4649,7 @@ static int cbm_build_augment_dialect_command(const char *binary_path, const char
                      strcmp(dialect, "kimi") != 0 && strcmp(dialect, "devin") != 0 &&
                      strcmp(dialect, "cline") != 0 && strcmp(dialect, "gemini") != 0 &&
                      strcmp(dialect, "qwen") != 0 && strcmp(dialect, "factory") != 0 &&
-                     strcmp(dialect, "augment") != 0)) {
+                     strcmp(dialect, "augment") != 0 && strcmp(dialect, "antigravity") != 0)) {
         return CLI_ERR;
     }
     char base[CLI_BUF_8K];
@@ -9483,6 +9483,18 @@ static void remove_augment_owned_hook_scripts(const char *binary_path, const cha
     }
 }
 
+/* The skill owns the workflow. Preserve each harness's unrelated global rules. */
+static void install_skill_pointer(const char *label, const char *path, bool dry_run) {
+    if (g_install_plan) {
+        plan_record(label, "instructions", path);
+        return;
+    }
+    printf("  instructions: %s (managed activation pointer)\n", path);
+    if (!dry_run && cbm_upsert_instructions(path, skill_pointer_content) != CLI_OK) {
+        record_agent_config_error(false, label, "instructions_install", path);
+    }
+}
+
 static void install_claude_code_config(const char *home, const char *binary_path, bool force,
                                        bool dry_run) {
     char config_dir[CLI_BUF_1K];
@@ -9490,6 +9502,9 @@ static void install_claude_code_config(const char *home, const char *binary_path
     char user_root[CLI_BUF_1K];
     cbm_claude_user_root(home, user_root, sizeof(user_root));
 
+    char instructions[CLI_BUF_1K];
+    snprintf(instructions, sizeof(instructions), "%s/CLAUDE.md", config_dir);
+    install_skill_pointer("Claude Code", instructions, dry_run);
     char skills_dir[CLI_BUF_1K];
     char agent_path[CLI_BUF_1K];
     snprintf(skills_dir, sizeof(skills_dir), "%s/skills", config_dir);
@@ -9706,24 +9721,6 @@ static bool install_generic_agent_config(const char *label, const char *binary_p
         printf("  instructions: %s\n", instr_path);
     }
     return mcp_installed;
-}
-
-static bool install_codex_activation_pointer(const char *path, bool dry_run) {
-    if (!path) {
-        return false;
-    }
-    if (g_install_plan) {
-        plan_record("Codex CLI", "instructions", path);
-        return true;
-    }
-    return dry_run || cbm_upsert_instructions(path, codex_instructions_content) == CLI_OK;
-}
-
-static void report_codex_activation_pointer_install(const char *path, bool installed) {
-    printf("  instructions: %s (managed activation pointer)\n", path);
-    if (!installed) {
-        record_agent_config_error(false, "Codex CLI", "instructions_install", path);
-    }
 }
 
 static void install_windsurf_config(const char *binary_path, const char *config_path,
@@ -10862,6 +10859,9 @@ static void install_omp_durable_context(const cbm_agent_registry_context_t *regi
         }
         agent_dir = resolved_dir;
     }
+    char instructions[CLI_BUF_1K];
+    snprintf(instructions, sizeof(instructions), "%s/AGENTS.md", agent_dir);
+    install_skill_pointer("Oh My Pi (omp)", instructions, dry_run);
     char skills_dir[CLI_BUF_1K];
     char agent_path[CLI_BUF_1K];
     snprintf(skills_dir, sizeof(skills_dir), "%s/skills", agent_dir);
@@ -10958,6 +10958,65 @@ static void install_agent_client_registry(const char *home, const char *binary_p
     }
 }
 
+#ifndef _WIN32
+/* Antigravity uses a named top-level group of direct handlers. Never replace
+ * a customized group, including an entry with extra events or handlers. */
+static int edit_antigravity_hook(const char *path, const char *binary, bool enable) {
+    static const char *const root_path[] = {NULL};
+    const char *key = "codebase-memory-mcp";
+    char command[CLI_BUF_8K];
+    if (cbm_build_augment_dialect_command(binary, "antigravity", command, sizeof(command)) != CLI_OK) {
+        return CLI_ERR;
+    }
+    char *snapshot = NULL;
+    size_t length = 0;
+    int read = cbm_json_like_read_document(path, &snapshot, &length);
+    if (read < 0 || (read > 0 && !enable)) {
+        return read < 0 ? CLI_ERR : CLI_OK;
+    }
+    int rc = CLI_ERR;
+    yyjson_read_flag flags = YYJSON_READ_ALLOW_COMMENTS | YYJSON_READ_ALLOW_TRAILING_COMMAS;
+    yyjson_doc *old = snapshot ? yyjson_read(snapshot, length, flags) : NULL;
+    yyjson_mut_doc *doc = yyjson_mut_doc_new(NULL);
+    if (!doc) {
+        goto done;
+    }
+    yyjson_mut_val *group = yyjson_mut_obj(doc);
+    yyjson_mut_val *events = yyjson_mut_obj_add_arr(doc, group, "SessionStart");
+    yyjson_mut_val *handler = yyjson_mut_arr_add_obj(doc, events);
+    if ((snapshot && !yyjson_is_obj(yyjson_doc_get_root(old))) ||
+        !yyjson_mut_obj_add_str(doc, handler, "type", "command") ||
+        !yyjson_mut_obj_add_str(doc, handler, "command", command) ||
+        !yyjson_mut_obj_add_int(doc, handler, "timeout", 5)) {
+        goto done;
+    }
+    yyjson_mut_doc_set_root(doc, group);
+    yyjson_val *current = yyjson_obj_get(yyjson_doc_get_root(old), key);
+    if (current) {
+        yyjson_mut_val *copy = yyjson_val_mut_copy(doc, current);
+        if (copy && yyjson_mut_equals(group, copy)) {
+            rc = enable ? CLI_OK : cbm_json_like_remove_entry_if_unchanged(
+                                        path, root_path, 0, key, snapshot, length);
+        } else if (!enable) {
+            rc = CLI_OK; /* leave user-owned definitions alone */
+        }
+    } else if (enable) {
+        char *json = yyjson_mut_write(doc, 0, NULL);
+        if (json) {
+            rc = cbm_json_like_upsert_entry_if_unchanged(path, root_path, 0, key, json, snapshot, length);
+            free(json);
+        }
+    } else {
+        rc = CLI_OK;
+    }
+done:
+    yyjson_mut_doc_free(doc);
+    yyjson_doc_free(old);
+    free(snapshot);
+    return rc;
+}
+#endif
+
 /* Install MCP configs for CLI-based agents (Codex, Gemini, OpenCode, Antigravity, Aider). */
 /* Install Gemini CLI config with hooks. */
 static void install_gemini_config(const char *home, const char *binary_path, bool dry_run) {
@@ -11031,7 +11090,7 @@ static void install_cli_agent_configs(const cbm_detected_agents_t *agents, const
         snprintf(ip, sizeof(ip), "%s/AGENTS.md", config_dir);
         snprintf(ap, sizeof(ap), "%s/agents/codebase-memory.toml", config_dir);
         /* A broken hook config must not keep legacy full guidance active. */
-        bool pointer_installed = install_codex_activation_pointer(ip, dry_run);
+        install_skill_pointer("Codex CLI", ip, dry_run);
         char command[CLI_BUF_8K];
         char command_windows[CLI_BUF_8K];
         char hooks_json[CLI_BUF_1K];
@@ -11060,16 +11119,10 @@ static void install_cli_agent_configs(const cbm_detected_agents_t *agents, const
             record_agent_config_error_with_reason(
                 false, "Codex CLI", commands_ok ? "hook_preflight" : "hook_command_build", cp,
                 reason);
-            if (!g_install_plan) {
-                report_codex_activation_pointer_install(ip, pointer_installed);
-            }
             goto codex_install_done;
         }
         install_generic_agent_config("Codex CLI", binary_path, cp, NULL, dry_run,
                                      cbm_upsert_codex_mcp);
-        if (!g_install_plan) {
-            report_codex_activation_pointer_install(ip, pointer_installed);
-        }
         install_codex_skill(home, config_dir, force, dry_run);
         install_tiered_agent_profiles(
             (cbm_tiered_profile_set_t){
@@ -11148,9 +11201,10 @@ static void install_cli_agent_configs(const cbm_detected_agents_t *agents, const
         snprintf(ip, sizeof(ip), "%s/.config/opencode/AGENTS.md", home);
         snprintf(skills_dir, sizeof(skills_dir), "%s/.config/opencode/skills", home);
         snprintf(ap, sizeof(ap), "%s/.config/opencode/agents/codebase-memory.md", home);
-        install_generic_agent_config("OpenCode", binary_path, cp, ip, dry_run,
+        install_generic_agent_config("OpenCode", binary_path, cp, NULL, dry_run,
                                      cbm_upsert_opencode_mcp);
         install_agent_skill("OpenCode", skills_dir, force, dry_run);
+        install_skill_pointer("OpenCode", ip, dry_run);
         install_tiered_agent_profiles(
             (cbm_tiered_profile_set_t){
                 .label = "OpenCode",
@@ -11186,17 +11240,32 @@ static void install_cli_agent_configs(const cbm_detected_agents_t *agents, const
         /* MCP config is the SHARED Antigravity config (CLI + IDE), not a
          * per-tool file (2026 unification). */
         snprintf(cp, sizeof(cp), "%s/.gemini/config/mcp_config.json", home);
-        snprintf(ip, sizeof(ip), "%s/.gemini/GEMINI.md", home);
+        snprintf(ip, sizeof(ip), "%s/.gemini/AGENTS.md", home);
         if (!dry_run && !g_install_plan) {
             char cfg_dir[CLI_BUF_1K];
             snprintf(cfg_dir, sizeof(cfg_dir), "%s/.gemini/config", home);
             cbm_mkdir_p_ex(cfg_dir, CLI_OCTAL_PERM, CBM_MKDIR_FOLLOW_OWNED);
         }
-        install_generic_agent_config("Antigravity", binary_path, cp, ip, dry_run,
+        install_generic_agent_config("Antigravity", binary_path, cp, NULL, dry_run,
                                      cbm_upsert_antigravity_mcp);
-        /* SessionStart is not part of Antigravity's documented hook surface.
-         * Clean up the legacy entry that older installers put in a CLI-only
-         * settings file, without creating that file for new installations. */
+        char skills[CLI_BUF_1K];
+        snprintf(skills, sizeof(skills), "%s/.gemini/config/skills", home);
+        install_agent_skill("Antigravity", skills, force, dry_run);
+        install_skill_pointer("Antigravity", ip, dry_run);
+#ifndef _WIN32
+        char hooks[CLI_BUF_1K];
+        snprintf(hooks, sizeof(hooks), "%s/.gemini/config/hooks.json", home);
+        if (g_install_plan) {
+            plan_record("Antigravity", "hook", hooks);
+        } else if (!dry_run && edit_antigravity_hook(hooks, binary_path, g_install_hooks) != CLI_OK) {
+            record_agent_config_error(false, "Antigravity", "session_hook", hooks);
+        } else if (g_install_hooks) {
+            printf("  hooks: SessionStart (graph context)\n");
+        } else {
+            print_hooks_skipped();
+        }
+#endif
+        /* Clean up the legacy Gemini-style entry in CLI-only settings. */
         if (!dry_run && !g_install_plan) {
             char legacy_settings[CLI_BUF_1K];
             snprintf(legacy_settings, sizeof(legacy_settings),
@@ -13101,6 +13170,11 @@ static void uninstall_claude_code(const char *home, const char *installed_binary
     char user_root[CLI_BUF_1K];
     cbm_claude_user_root(home, user_root, sizeof(user_root));
 
+    char instructions[CLI_BUF_1K];
+    snprintf(instructions, sizeof(instructions), "%s/CLAUDE.md", config_dir);
+    if (!dry_run && cbm_remove_instructions(instructions) != CLI_OK) {
+        record_agent_config_error(true, "Claude Code", "instructions_uninstall", instructions);
+    }
     char skills_dir[CLI_BUF_1K];
     snprintf(skills_dir, sizeof(skills_dir), "%s/skills", config_dir);
     int removed = cbm_remove_skills(skills_dir, dry_run);
@@ -13521,6 +13595,11 @@ static void uninstall_omp_durable_context(const cbm_agent_registry_context_t *re
         }
         agent_dir = resolved_dir;
     }
+    char instructions[CLI_BUF_1K];
+    snprintf(instructions, sizeof(instructions), "%s/AGENTS.md", agent_dir);
+    if (!dry_run && cbm_remove_instructions(instructions) != CLI_OK) {
+        record_agent_config_error(true, "Oh My Pi (omp)", "instructions_uninstall", instructions);
+    }
     char skills_dir[CLI_BUF_1K];
     char agent_path[CLI_BUF_1K];
     snprintf(skills_dir, sizeof(skills_dir), "%s/skills", agent_dir);
@@ -13740,7 +13819,17 @@ static void uninstall_cli_agents(const cbm_detected_agents_t *agents, const char
         char cp[CLI_BUF_1K];
         char ip[CLI_BUF_1K];
         snprintf(cp, sizeof(cp), "%s/.gemini/config/mcp_config.json", home);
-        snprintf(ip, sizeof(ip), "%s/.gemini/GEMINI.md", home);
+        snprintf(ip, sizeof(ip), "%s/.gemini/AGENTS.md", home);
+        char skills[CLI_BUF_1K];
+        snprintf(skills, sizeof(skills), "%s/.gemini/config/skills", home);
+        uninstall_agent_skill("Antigravity", skills, dry_run);
+#ifndef _WIN32
+        char hooks[CLI_BUF_1K];
+        snprintf(hooks, sizeof(hooks), "%s/.gemini/config/hooks.json", home);
+        if (!dry_run && edit_antigravity_hook(hooks, installed_binary, false) != CLI_OK) {
+            record_agent_config_error(true, "Antigravity", "hook_uninstall", hooks);
+        }
+#endif
         uninstall_agent_mcp_instr((mcp_uninstall_args_t){"Antigravity", cp, ip}, installed_binary,
                                   dry_run, cbm_remove_antigravity_mcp_owned);
         if (!dry_run) {

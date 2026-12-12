@@ -42,11 +42,21 @@ Upstream covers the tested guarded-import and nested Python cases. The
 older sibling-mixin inference remains out of scope. Tracing follows recorded
 relationships and cannot recover a missing override.
 
+## Harness configuration
+
+The fork uses the short skill activation pointer for Claude Code, Codex,
+OpenCode, OMP and Antigravity. Antigravity gets the shared skill in
+`~/.gemini/config/skills`, an `AGENTS.md` pointer and a POSIX startup hook.
+Its hook translates CBM session context into the Antigravity
+`injectSteps` format. The installer preserves unrelated named hook groups
+and refuses to overwrite a customized group. See the [WSL client setup](LOCAL_MCP_CLIENT_SETUP.md)
+for the selected clients, migration and the Hermes alias.
+
 ## Rebuild on NixOS
 
 ```bash
-nix-shell -p zlib --run 'make -f Makefile.cbm -j22 CFLAGS_EXTRA="-DCBM_VERSION=\\\"0.13.0-fork.1\\\"" cbm build/c/test-runner'
-build/c/test-runner subprocess mcp graph_mem store_search pipeline_d
+nix-shell -p zlib --run 'make -f Makefile.cbm -j22 CFLAGS_EXTRA="-DCBM_VERSION=\\\"0.13.0-fork.2\\\"" cbm build/c/test-runner'
+build/c/test-runner cli cli_b subprocess mcp graph_mem store_search pipeline_d
 ```
 
 The subprocess tests check the exact native PATH separately because Nix's
